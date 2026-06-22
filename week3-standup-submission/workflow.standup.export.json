@@ -1,0 +1,396 @@
+{
+  "name": "Daily Standup AI Agent (N8N ↔ Claude)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "d91e475d-a606-4759-b0c3-2959b9deb7e3",
+      "name": "Schedule Trigger (9am)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "9b798164-ebf6-4bc2-9708-2ef60770c579",
+      "name": "Manual Trigger (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-standup",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "00a11058-06db-498e-b06b-3bb8af613a5c",
+      "name": "Webhook (MCP: run_standup_workflow)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "run-standup-mcp"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{OWNER}}/{{REPO}}/commits?since={{ new Date(Date.now() - 30*24*60*60*1000).toISOString() }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n-standup-agent"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "be9b7fdb-2bdd-4927-8912-6ff2af491b01",
+      "name": "GitHub - Commits (24h)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        272,
+        208
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REDACTED",
+          "name": "Header Auth account"
+        },
+        "httpBearerAuth": {
+          "id": "REDACTED",
+          "name": "Bearer Auth account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Replace {{OWNER}}/{{REPO}}. Credential header: name=Authorization value=Bearer <github_pat>"
+    },
+    {
+      "parameters": {
+        "url": "https://{{REDMINE_URL}}/issues.json?assigned_to_id=me&status_id=open&sort=updated_on:desc&limit=50",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Redmine-API-Key",
+              "value": "REDACTED"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b6269d8b-ee9d-4067-80eb-9a3d40945b7e",
+      "name": "Redmine - My Issues",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        208
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "REDACTED",
+          "name": "{{REDMINE_URL}} Basic Auth"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Replace {{REDMINE_URL}}. Credential header: name=X-Redmine-API-Key value=<your_api_key>",
+      "disabled": false
+    },
+    {
+      "parameters": {
+        "resource": "channel",
+        "operation": "history",
+        "channelId": {
+          "__rl": true,
+          "value": "{{SLACK_CHANNEL_ID}}",
+          "mode": "id"
+        },
+        "limit": 30,
+        "filters": {}
+      },
+      "id": "69cc983a-be6a-4f12-a80b-578fe1adb96e",
+      "name": "Slack - Read Messages",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        704,
+        208
+      ],
+      "webhookId": "5af1e025-898a-4f47-8afa-6de040b723ed",
+      "alwaysOutputData": true,
+      "credentials": {
+        "slackApi": {
+          "id": "REDACTED",
+          "name": "Slack User Token (xoxp)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Replace {{SLACK_CHANNEL_ID}} with a channel ID (e.g. C0XXXX) or your DM channel."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge & format activity from all connected sources, then de-duplicate.\n// Each source is pulled by its node name and wrapped in try/catch so a\n// failed/empty source never breaks the standup.\n\nfunction safe(nodeName) {\n  try {\n    return $(nodeName).all().map(i => i.json);\n  } catch (e) {\n    return [];\n  }\n}\n\nconst commits = safe('GitHub - Commits (24h)');\nconst issues  = safe('Redmine - My Issues');\nconst slack   = safe('Slack - Read Messages');\nconst gmail   = safe('Gmail - Today (optional)');\n\nconst lines = [];\n\n// --- GitHub commits ---\nfor (const c of commits) {\n  const msg = (c.commit && c.commit.message) ? c.commit.message.split('\\n')[0] : c.message;\n  if (msg) lines.push(`GitHub commit: ${msg}`);\n}\n\n// --- Redmine issues (API returns { issues: [...] } in a single item) ---\nconst issueList = issues.flatMap(r => Array.isArray(r.issues) ? r.issues : (r.id ? [r] : []));\nfor (const it of issueList) {\n  const status = it.status && it.status.name ? ` [${it.status.name}]` : '';\n  lines.push(`Redmine #${it.id}: ${it.subject}${status}`);\n}\n\n// --- Slack messages ---\nfor (const m of slack) {\n  const t = (m.text || '').trim();\n  if (t && !t.startsWith('<@')) lines.push(`Slack: ${t}`);\n}\n\n// --- Gmail (optional) ---\nfor (const g of gmail) {\n  const subj = g.subject || g.Subject || g.snippet;\n  if (subj) lines.push(`Email: ${subj}`);\n}\n\n// --- De-duplicate (case-insensitive) ---\nconst seen = new Set();\nconst unique = lines.filter(l => {\n  const k = l.trim().toLowerCase();\n  if (seen.has(k)) return false;\n  seen.add(k);\n  return true;\n});\n\nconst activity = unique.length\n  ? unique.join('\\n')\n  : 'No activity captured from connected sources in the last 24h. (Use the Chat/Manual trigger to type activities, or check source credentials.)';\n\nreturn [{\n  json: {\n    activity,\n    itemCount: unique.length,\n    sources: {\n      github: commits.length,\n      redmine: issueList.length,\n      slack: slack.length,\n      gmail: gmail.length\n    },\n    generatedFor: new Date().toISOString().slice(0, 10)\n  }\n}];"
+      },
+      "id": "f786118e-6cc5-4c47-9243-1c4a22c4c9ef",
+      "name": "Merge & Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1088,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "connectionMode": "docker",
+        "prompt": "=Based on the following REAL activity from the last 24 hours, write a concise daily standup with exactly three sections titled *Yesterday*, *Today*, *Blockers*. FORMAT FOR SLACK (mrkdwn): put each section title in *single asterisks*, and start every item line with the bullet character '• '. Do NOT use Markdown — no **, no ##, no leading '- '. If a section has no data write '• Nothing to report'. Do not invent work not in the activity. Start the message with this exact line: 📋 Daily Standup — {{ $json.generatedFor }}\n\nActivity:\n{{ $json.activity }}",
+        "toolPermissions": {},
+        "agents": {
+          "agentsList": []
+        },
+        "mcpServers": {
+          "serversList": []
+        },
+        "options": {
+          "outputFormat": "json",
+          "timeout": 300,
+          "systemPromptMode": "append",
+          "systemPrompt": "You are a concise engineering standup assistant. Output ONLY Slack mrkdwn: bold via *single asterisks* (never ** double), bullets via the '• ' character (never '- ' or '*'), no markdown headings. Summarize real activity into Yesterday / Today / Blockers. Never fabricate tasks. Keep it under 12 bullet points."
+        }
+      },
+      "id": "230ffb8e-a942-4539-9951-9d4a1092bc65",
+      "name": "Claude - Generate Standup",
+      "type": "n8n-nodes-claude-code-cli.claudeCode",
+      "typeVersion": 1,
+      "position": [
+        1360,
+        208
+      ],
+      "credentials": {
+        "claudeCodeDockerApi": {
+          "id": "REDACTED",
+          "name": "Claude Code Local account"
+        }
+      },
+      "notes": "Connection mode=Docker, Container name=claude-code-runner, Container identifier=name. For MEMORY verification (Step 4): switch Operation to 'Resume Session' with the same Session ID 'standup-lamtv' on run 2+."
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "{{SLACK_CHANNEL_ID}}",
+          "mode": "id"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "9fa6f7b9-f8a7-4cfd-84c2-ff7d8f5f976e",
+      "name": "Slack - Post Standup",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1584,
+        208
+      ],
+      "webhookId": "6d875c36-2e0c-42a5-bd18-5e3270f8ec3f",
+      "credentials": {
+        "slackApi": {
+          "id": "REDACTED",
+          "name": "Slack User Token (xoxp)"
+        }
+      },
+      "notes": "Posts to your DM or test channel. Use the same {{SLACK_CHANNEL_ID}} or a different one."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0000000-0000-4000-8000-000000000001",
+              "name": "result",
+              "type": "string",
+              "value": "=✅ Standup posted to Slack.\n\n{{ $('Claude - Generate Standup').item.json.output }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4da06a1a-42de-4ad4-b330-df7c290f1032",
+      "name": "MCP Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1808,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = ($input.first().json.output) || '';\nlet text = out.replaceAll('**', '*');\ntext = text.split('\\n').map(l => l.replace(/^\\s*[-*]\\s+/, '\\u2022 ')).join('\\n');\nreturn [{ json: { text, output: out } }];"
+      },
+      "id": "c2222222-2222-4222-8222-222222222222",
+      "name": "Format for Slack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (9am)": {
+      "main": [
+        [
+          {
+            "node": "GitHub - Commits (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (test)": {
+      "main": [
+        [
+          {
+            "node": "GitHub - Commits (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook (MCP: run_standup_workflow)": {
+      "main": [
+        [
+          {
+            "node": "GitHub - Commits (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GitHub - Commits (24h)": {
+      "main": [
+        [
+          {
+            "node": "Redmine - My Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redmine - My Issues": {
+      "main": [
+        [
+          {
+            "node": "Slack - Read Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Read Messages": {
+      "main": [
+        [
+          {
+            "node": "Merge & Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge & Format": {
+      "main": [
+        [
+          {
+            "node": "Claude - Generate Standup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Generate Standup": {
+      "main": [
+        [
+          {
+            "node": "Format for Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Post Standup": {
+      "main": [
+        [
+          {
+            "node": "MCP Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format for Slack": {
+      "main": [
+        [
+          {
+            "node": "Slack - Post Standup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "active": false,
+  "pinData": {}
+}
